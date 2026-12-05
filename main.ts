@@ -60,7 +60,7 @@ function sdBezier(
   }
   return best;
 }
-// Triangle SDF (iq).
+// Triangle SDF (iq), winding-independent.
 function sdTriangle(
   x: number, y: number,
   ax: number, ay: number, bx: number, by: number, cx: number, cy: number,
@@ -77,35 +77,17 @@ function sdTriangle(
   const v1y = y - by;
   const v2x = x - cx;
   const v2y = y - cy;
-  const pq0x = v0x - e0x * clamp((v0x * e0x + v0y * e0y) / (e0x * e0x + e0y * e0y), 0, 1);
-  const pq0y = v0y - e0y * clamp((v0x * e0x + v0y * e0y) / (e0x * e0x + e0y * e0y), 0, 1);
-  const pq1x = v1x - e1x * clamp((v1x * e1x + v1y * e1y) / (e1x * e1x + e1y * e1y), 0, 1);
-  const pq1y = v1y - e1y * clamp((v1x * e1x + v1y * e1y) / (e1x * e1x + e1y * e1y), 0, 1);
-  const pq2x = v2x - e2x * clamp((v2x * e2x + v2y * e2y) / (e2x * e2x + e2y * e2y), 0, 1);
-  const pq2y = v2y - e2y * clamp((v2x * e2x + v2y * e2y) / (e2x * e2x + e2y * e2y), 0, 1);
-  const s = Math.sign(e0x * e2y - e0y * e2x);
-  const d0x = pq0x;
-  const d0y = pq0y;
-  const d1x = pq1x;
-  const d1y = pq1y;
-  const d2x = pq2x;
-  const d2y = pq2y;
-  const d0 = len(d0x, d0y);
-  const d1 = len(d1x, d1y);
-  const d2 = len(d2x, d2y);
-  const m = Math.min(
-    Math.min(
-      len(d0x, d0y) * s * (v0x * e0y - v0y * e0x < 0 ? -1 : 1) * 0 + d0,
-      d1,
-    ),
-    d2,
-  );
-  void m;
-  // Simpler robust form: min distance to the three edges, sign by barycentric side.
+  const d0 = len(v0x - e0x * clamp((v0x * e0x + v0y * e0y) / (e0x * e0x + e0y * e0y), 0, 1),
+    v0y - e0y * clamp((v0x * e0x + v0y * e0y) / (e0x * e0x + e0y * e0y), 0, 1));
+  const d1 = len(v1x - e1x * clamp((v1x * e1x + v1y * e1y) / (e1x * e1x + e1y * e1y), 0, 1),
+    v1y - e1y * clamp((v1x * e1x + v1y * e1y) / (e1x * e1x + e1y * e1y), 0, 1));
+  const d2 = len(v2x - e2x * clamp((v2x * e2x + v2y * e2y) / (e2x * e2x + e2y * e2y), 0, 1),
+    v2y - e2y * clamp((v2x * e2x + v2y * e2y) / (e2x * e2x + e2y * e2y), 0, 1));
   const cross0 = e0x * v0y - e0y * v0x;
   const cross1 = e1x * v1y - e1y * v1x;
   const cross2 = e2x * v2y - e2y * v2x;
-  const inside = cross0 >= 0 && cross1 >= 0 && cross2 >= 0;
+  const inside = (cross0 >= 0 && cross1 >= 0 && cross2 >= 0) ||
+    (cross0 <= 0 && cross1 <= 0 && cross2 <= 0);
   const d = Math.min(d0, d1, d2);
   return inside ? -d : d;
 }
@@ -163,15 +145,15 @@ function shade(x: number, y: number): RGB {
   // --- soft sun glow, upper right ---
   const gd = len(x - 780, y - 170);
   const glow = Math.exp(-(gd * gd) / (2 * 400 * 400));
-  blend(c, SUN, glow * 0.55);
+  blend(c, SUN, glow * 0.62);
 
   // --- gentle diagonal sunbeam ---
   const beam = Math.exp(-Math.pow(x - y * 0.35 - 320, 2) / (2 * 130 * 130));
-  blend(c, SUN, beam * 0.12);
+  blend(c, SUN, beam * 0.16);
 
   // --- window light: bright soft rectangle, upper right, with faint mullions ---
   const win = sdRect(x, y, 620, 60, 990, 560, 26);
-  const winA = mask(win, 30) * 0.16;
+  const winA = mask(win, 30) * 0.23;
   blend(c, [255, 250, 235], winA);
   const mullV = Math.exp(-Math.pow(x - 806, 2) / (2 * 9 * 9)) * mask(win, 4);
   const mullH = Math.exp(-Math.pow(y - 310, 2) / (2 * 9 * 9)) * mask(win, 4);
@@ -196,20 +178,21 @@ function shade(x: number, y: number): RGB {
   const shD = sdEllipse(x, y, 540, 968, 300, 42);
   blend(c, [120, 72, 40], mask(shD, 26) * 0.22);
 
-  // --- tail: curls around the right side of the body ---
-  const tailD = sdArc(x, y, 520, 800, 252, 46, -0.35, 1.35);
+  // --- tail: curls out from behind the body on the right, tip flicking up ---
+  const tailPath = sdBezier(x, y, 664, 902, 838, 986, 892, 852);
+  const tailD = tailPath - 26;
   const tailM = mask(tailD, 10);
   if (tailM > 0) {
     const fur: RGB = [FUR[0], FUR[1], FUR[2]];
-    // darker tip
-    const tip = sstep(0.5, 1.0, (Math.atan2(y - 800, x - 520) + 0.35) / 1.7);
-    blend(fur, FUR_DARK, tip * 0.45);
+    // darker toward the tip (near the curve end)
+    const tip = sstep(60, 10, len(x - 892, y - 852));
+    blend(fur, FUR_DARK, tip * 0.4);
     blend(c, fur, tailM);
   }
 
   // --- body: sitting upright ---
   const bodyD = sdEllipse(x, y, 512, 748, 212, 232);
-  const bodyM = mask(bodyD, 8);
+  const bodyM = mask(bodyD, 6);
   if (bodyM > 0) {
     const fur: RGB = [FUR[0], FUR[1], FUR[2]];
     // vertical shading: lighter chest, darker lower edge
@@ -217,7 +200,7 @@ function shade(x: number, y: number): RGB {
     blend(fur, FUR_DARK, vsh);
     // warm rim light on the sun (right) side
     const rim = sstep(0.2, 0.9, (x - 512) / 212) * (1 - sstep(60, 0, bodyD + 8));
-    blend(fur, [255, 214, 150], rim * 0.35);
+    blend(fur, [255, 214, 150], rim * 0.42);
     blend(c, fur, bodyM);
     // faint back stripes
     const stripe = Math.sin((x - 512) * 0.055 + Math.sin(y * 0.02) * 1.2);
@@ -257,7 +240,7 @@ function shade(x: number, y: number): RGB {
 
   // --- head ---
   const headD = sdCircle(x, y, 512, 468, 192);
-  const headM = mask(headD, 8);
+  const headM = mask(headD, 6);
   if (headM > 0) {
     const fur: RGB = [FUR[0], FUR[1], FUR[2]];
     const vsh = sstep(330, 640, y) * 0.18;
@@ -304,12 +287,12 @@ function shade(x: number, y: number): RGB {
       blend(c, iris, irM);
     }
     // pupil, shifted up (gaze slightly up)
-    const puD = sdCircle(x, y, ex, ey - 7, 25);
+    const puD = sdCircle(x, y, ex, ey - 10, 22);
     blend(c, PUPIL, mask(puD, 4) * 0.98);
     // catchlights
-    const h1 = sdCircle(x, y, ex - 16, ey - 20, 12);
+    const h1 = sdCircle(x, y, ex - 16, ey - 21, 14);
     blend(c, [255, 255, 255], mask(h1, 3) * 0.98);
-    const h2 = sdCircle(x, y, ex + 14, ey + 12, 5);
+    const h2 = sdCircle(x, y, ex + 15, ey + 13, 6);
     blend(c, [255, 255, 255], mask(h2, 2) * 0.85);
   }
 
@@ -336,6 +319,10 @@ function shade(x: number, y: number): RGB {
       blend(c, WHISKER, (1 - sstep(0.8, 2.4, wd)) * 0.75);
     }
   }
+
+  // --- contact shadow under the paws on the sill ---
+  const pawSh = sdEllipse(x, y, 512, 948, 150, 18);
+  blend(c, [120, 72, 40], mask(pawSh, 12) * 0.25);
 
   // --- front paws, tucked together ---
   for (const s of [-1, 1]) {
@@ -419,24 +406,6 @@ function sdRect(
   const ox = Math.max(qx, 0);
   const oy = Math.max(qy, 0);
   return len(ox, oy) + Math.min(Math.max(qx, qy), 0) - r;
-}
-
-// Arc SDF: portion of a ring centred (cx,cy), radius R, half-thickness th,
-// angles a0..a1 (radians).
-function sdArc(
-  x: number, y: number,
-  cx: number, cy: number, R: number, th: number, a0: number, a1: number,
-): number {
-  const dx = x - cx;
-  const dy = y - cy;
-  const ang = Math.atan2(dy, dx);
-  const radial = Math.abs(len(dx, dy) - R) - th / 2;
-  if (ang >= a0 && ang <= a1) return radial;
-  const ex0 = cx + R * Math.cos(a0);
-  const ey0 = cy + R * Math.sin(a0);
-  const ex1 = cx + R * Math.cos(a1);
-  const ey1 = cy + R * Math.sin(a1);
-  return Math.min(len(x - ex0, y - ey0), len(x - ex1, y - ey1)) - th / 2;
 }
 
 // ---------------- PNG encoding (hand-rolled, deterministic) ----------------
